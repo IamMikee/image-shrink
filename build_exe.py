@@ -5,6 +5,7 @@ import os
 import platform
 import plistlib
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -67,6 +68,16 @@ def verify_bundle(app):
     subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", app], check=True)
 
 
+def add_macos_unblocker(path):
+    script = ROOT / "Unblock_ImageShrink.command"
+    entry = zipfile.ZipInfo(script.name)
+    entry.create_system = 3  # Unix permission metadata
+    entry.external_attr = (stat.S_IFREG | 0o755) << 16
+    entry.compress_type = zipfile.ZIP_DEFLATED
+    with zipfile.ZipFile(path, "a") as archive:
+        archive.writestr(entry, script.read_bytes())
+
+
 def macos_release(tmp):
     mark(1024).save(BUILD / "icon.icns", format="ICNS")
     # The spec uses a windowed EXE + COLLECT + BUNDLE to configure Info.plist
@@ -84,11 +95,16 @@ def macos_release(tmp):
     (stage / "ThirdPartyNotices.txt").write_text(notices(), encoding="utf-8")
     # ditto preserves the executable bit and PyInstaller's Frameworks symlinks.
     subprocess.run(["/usr/bin/ditto", "-c", "-k", "--norsrc", stage, tmp], check=True)
+    add_macos_unblocker(tmp)
     unpacked = tmp.parent / "unpacked"
     subprocess.run(["/usr/bin/ditto", "-x", "-k", tmp, unpacked], check=True)
     verify_bundle(unpacked / APP.name)
     if (unpacked / "README.txt").read_text(encoding="utf-8") != readme:
         raise RuntimeError("Mac instructions missing or damaged")
+    unblocker = unpacked / "Unblock_ImageShrink.command"
+    if not os.access(unblocker, os.X_OK) or unblocker.read_bytes() != (ROOT / unblocker.name).read_bytes():
+        raise RuntimeError("Mac unblocker missing, damaged, or not executable")
+    subprocess.run(["/bin/sh", "-n", unblocker], check=True)
     python("tests/smoke_exe.py", str(unpacked / APP.name))
 
 
@@ -108,7 +124,7 @@ def build(pytest_already_passed=False):
         python("-m", "pytest", "-q")
     python("tests/check_gui.py")
     RELEASE.mkdir(exist_ok=True)
-    archive = RELEASE / f"ImageShrink-v1.0-{target}.zip"
+    archive = RELEASE / f"ImageShrink-v1.1.0-{target}.zip"
     with tempfile.TemporaryDirectory(dir=RELEASE) as directory:
         tmp = Path(directory) / archive.name
         package(tmp)

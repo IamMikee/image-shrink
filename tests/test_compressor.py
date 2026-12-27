@@ -5,13 +5,16 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 
 from PIL import Image, ImageCms, ImageDraw, ImageChops
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 from batch import OUTPUT, display, full_path, run, scan
-from compressor import MB, Settings
+from compressor import MB, Settings, target_quality
+from main import arguments
+from presets import delete_preset, load_presets, save_preset
 
 
 def detail(size):
@@ -70,6 +73,48 @@ class BatchTests(unittest.TestCase):
                 self.assertTrue(out.info["progressive"])
         with Image.open(path) as src:
             self.assertEqual(src.size, (6000, 4000))
+
+    def test_cli_custom_kb_target(self):
+        source = self.root / "photo.jpg"
+        detail((1200, 800)).save(source, quality=96)
+        result = invoke([source, "--target-kb", 300, "--max-size", 0])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        output = self.out / source.name
+        self.assertGreater(output.stat().st_size, 270_000)
+        self.assertLessEqual(output.stat().st_size, 300_000)
+        with Image.open(output) as image:
+            image.load()
+            self.assertEqual(image.size, (1200, 800))
+
+    def test_bounded_quality_search_keeps_best_fitting_encode(self):
+        with patch("compressor.encode", side_effect=lambda _im, _fmt, q, *_: bytes(4000 * q)) as encode:
+            data, quality = target_quality(None, "WEBP", None, 300_000, 92)
+        qualities = [call.args[2] for call in encode.call_args_list]
+        self.assertEqual(qualities[0], 92)
+        self.assertLessEqual(len(qualities[1:]), 5)
+        self.assertEqual(quality, max(q for q in qualities if q * 4000 <= 300_000))
+        self.assertGreaterEqual(quality, 74)
+        self.assertEqual(len(data), quality * 4000)
+
+    def test_save_load_and_delete_user_presets(self):
+        name = "Client Email <500KB"
+        kb = Settings(preset="custom", format="webp", max_size=1800, quality=89,
+                      target_kb=475, lossless_png=True, recursive=True)
+        mb = Settings(preset="custom", format="avif", max_size=0, target_mb=1.5)
+        with patch("pathlib.Path.home", return_value=self.root):
+            self.assertEqual(load_presets(), {})
+            save_preset(name, kb)
+            save_preset("Épreuve", mb)
+            self.assertTrue((self.root / ".imageshrink" / "presets.json").exists())
+            self.assertEqual(load_presets(), {name: kb, "Épreuve": mb})
+            _, options, cli = arguments(["--cli", "--preset", name, "photo.jpg"])
+            self.assertTrue(cli)
+            self.assertEqual(options, kb)
+            _, options, _ = arguments(["photo.jpg", "--preset", name, "--target-mb", "0.300001"])
+            self.assertIsNone(options.target_kb)
+            self.assertEqual(options.limit, 300_001)
+            delete_preset(name)
+            self.assertEqual(load_presets(), {"Épreuve": mb})
 
     def test_png(self):
         im = transparent((1900, 1400))

@@ -4,6 +4,7 @@ import subprocess
 import tempfile
 import time
 from pathlib import Path
+from unittest.mock import patch
 from PIL import Image, ImageGrab
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
@@ -11,7 +12,7 @@ from gui import App, Settings, create_window
 
 
 def check(compact):
-    with tempfile.TemporaryDirectory() as temp:
+    with tempfile.TemporaryDirectory() as temp, patch("pathlib.Path.home", return_value=Path(temp)):
         source = Path(temp) / "📸 test 图.png"
         Image.effect_noise((900, 600), 40).save(source)
         root = create_window()
@@ -46,6 +47,23 @@ def check(compact):
                 app.preset_changed()
                 app.toggle()
                 assert app.read_settings().limit == 1_000_000
+                app.target.set("275")
+                app.target_unit.set("KB")
+                app.fmt.current(1)
+                app.q.set(89)
+                with patch("gui.simpledialog.askstring", return_value="Shopify Product WebP"):
+                    app.save_button.invoke()
+                assert app.preset.get() == "Shopify Product WebP"
+                app.preset.current(0)
+                app.preset_changed()
+                app.preset.set("Shopify Product WebP")
+                app.preset_changed()
+                settings = app.read_settings()
+                assert (settings.limit, settings.quality, settings.format) == (275_000, 89, "webp")
+                with patch("gui.messagebox.askyesno", return_value=True):
+                    app.delete_button.invoke()
+                assert "Shopify Product WebP" not in app.preset["values"]
+                app.fmt.current(0)
                 app.action.invoke()
                 pump()
             snapshot("compact" if compact else "result")

@@ -7,9 +7,11 @@ from pathlib import Path
 import signal
 import sys
 import threading
+from dataclasses import replace
 
 from batch import display, run, scan
 from compressor import EDGES, Settings
+from presets import load_presets
 
 
 def console():
@@ -47,14 +49,16 @@ class Parser(argparse.ArgumentParser):
 
 def arguments(args):
     p = Parser(prog="ImageShrink", description="Compress local still images. No paths opens the desktop app.",
-               allow_abbrev=False)
+               allow_abbrev=False, argument_default=argparse.SUPPRESS)
     p.add_argument("inputs", nargs="*", help="Image files or folders")
-    p.add_argument("--cli", action="store_true", help="Run without windows and print results")
-    p.add_argument("--preset", choices=EDGES, default="balanced")
-    p.add_argument("--format", choices=["keep", "webp", "avif", "jpg"], default="keep")
-    p.add_argument("--quality", type=int, help="Lossy starting quality (50-95)")
+    p.add_argument("--cli", action="store_true", default=False, help="Run without windows and print results")
+    p.add_argument("--preset", default="balanced", help="balanced, ultra, original, custom, or a saved name")
+    p.add_argument("--format", choices=["keep", "webp", "avif", "jpg"])
+    p.add_argument("--quality", type=int, help="Lossy quality (50-95), or ceiling with a target (up to 92)")
     p.add_argument("--max-size", type=int, help="Longest edge in pixels, 0 keeps dimensions")
-    p.add_argument("--target-mb", type=float, help="Maximum decimal MB per file (0 disables)")
+    target = p.add_mutually_exclusive_group()
+    target.add_argument("--target-kb", type=int, help="Maximum decimal KB per file (0 disables)")
+    target.add_argument("--target-mb", type=float, help="Maximum decimal MB per file (0 disables)")
     p.add_argument("--lossless-png", action="store_true", help="Skip PNG palette reduction")
     p.add_argument("--recursive", "-r", action="store_true", help="Scan subfolders")
     p.add_argument("--output-dir", type=Path, help="Override compressed_output")
@@ -62,14 +66,21 @@ def arguments(args):
     collision.add_argument("--rename", action="store_true", help="Keep prior outputs and add a number")
     collision.add_argument("--overwrite", dest="rename", action="store_false",
                            help="Replace previous outputs (default)")
-    p.set_defaults(rename=False)
     opts = vars(p.parse_intermixed_args(args))
     cli = opts.pop("cli")
-    inputs = opts.pop("inputs")
+    inputs = opts.pop("inputs", [])
     if not inputs:
         p.error("Specify at least one file or folder")
+    name = opts.pop("preset")
     try:
-        return inputs, Settings(**opts), cli
+        settings = Settings(preset=name) if name in EDGES else load_presets().get(name)
+        if settings is None:
+            raise ValueError(f"Unknown preset: {name}")
+        if "target_kb" in opts:
+            opts["target_mb"] = None
+        elif "target_mb" in opts:
+            opts["target_kb"] = None
+        return inputs, replace(settings, **opts), cli
     except ValueError as exc:
         p.error(str(exc))
 

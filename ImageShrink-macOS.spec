@@ -18,11 +18,11 @@ exe = EXE(
 )
 directory = COLLECT(exe, a.binaries, a.datas, name=name, upx=False)
 app = BUNDLE(
-    directory, name=name + ".app", version="1.0",
+    directory, name=name + ".app", version="1.1.0",
     icon=str(root / "build/icon.icns"),
     bundle_identifier="app.imageshrink.desktop",
     info_plist={
-        "CFBundleVersion": "1.0",
+        "CFBundleVersion": "1.1.0",
         "NSPrincipalClass": "NSApplication",
         "NSHighResolutionCapable": True,
         "CFBundleDocumentTypes": [

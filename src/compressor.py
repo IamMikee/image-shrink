@@ -8,6 +8,7 @@ import shutil
 import sys
 import tempfile
 from dataclasses import dataclass
+from decimal import Decimal
 from pathlib import Path
 
 from PIL import AvifImagePlugin, Image, ImageChops, ImageCms, ImageOps
@@ -15,6 +16,7 @@ from PIL import AvifImagePlugin, Image, ImageChops, ImageCms, ImageOps
 FORMATS = {".jpg": "JPEG", ".jpeg": "JPEG", ".png": "PNG", ".webp": "WEBP", ".avif": "AVIF"}
 EDGES = {"balanced": 2560, "ultra": 2048, "original": 0, "custom": 2560}
 MB = 1_000_000
+KB = 1_000
 AvifImagePlugin.DEFAULT_MAX_THREADS = 2
 Image.init()
 
@@ -30,6 +32,7 @@ class Settings:
     recursive: bool = False
     output_dir: Path | None = None
     rename: bool = False
+    target_kb: int | None = None
 
     def __post_init__(self):
         if self.preset not in EDGES or self.format not in ("keep", "jpg", "webp", "avif"):
@@ -40,6 +43,10 @@ class Settings:
             raise ValueError("Max dimension must be zero or positive")
         if self.target_mb is not None and not 0 <= self.target_mb <= 1e9:
             raise ValueError("Invalid target size")
+        if self.target_kb is not None and (type(self.target_kb) is not int or self.target_kb < 0):
+            raise ValueError("Target KB must be a nonnegative integer")
+        if self.target_kb is not None and self.target_mb is not None:
+            raise ValueError("Specify target size in either KB or MB")
 
     @property
     def edge(self):
@@ -47,9 +54,11 @@ class Settings:
 
     @property
     def limit(self):
+        if self.target_kb is not None:
+            return self.target_kb * KB
         if self.target_mb is None:
             return MB if self.preset == "ultra" else 0
-        return max(1, int(self.target_mb * MB)) if self.target_mb else 0
+        return max(1, int(Decimal(str(self.target_mb)) * MB)) if self.target_mb else 0
 
 
 def size_text(n):
@@ -169,6 +178,33 @@ def encode(im, fmt, q, icc, lossless):
     return out.getvalue()
 
 
+def target_quality(im, fmt, icc, cap, ceiling):
+    """Return the highest fitting encode found with at most five search steps."""
+    data = encode(im, fmt, ceiling, icc, False)
+    if len(data) <= cap:
+        return data, ceiling
+    low, high = 45, ceiling - 1
+    best = None
+    floor_data = None
+    for _ in range(5):
+        if low > high:
+            break
+        q = (low + high + 1) // 2
+        data = encode(im, fmt, q, icc, False)
+        if len(data) <= cap:
+            best = data, q
+            low = q + 1
+        else:
+            high = q - 1
+        if q == 45:
+            floor_data = data
+    if best is not None:
+        return best
+    if floor_data is None:
+        floor_data = encode(im, fmt, 45, icc, False)
+    return floor_data, 45
+
+
 def compress(source, destination, before, settings):
     fmt = FORMATS[destination.suffix.lower()]
     lossless = settings.lossless_png or settings.preset == "original"
@@ -186,22 +222,23 @@ def compress(source, destination, before, settings):
         im, icc = normalize(raw, fmt, lossless, settings.edge)
         base = fit(im, settings.edge)
         current = base
-        floor = min(q, 65)
+        search = cap and fmt != "PNG"
+        if search:
+            current_data, q = target_quality(current, fmt, icc, cap, min(settings.quality or 92, 92))
         while True:
-            data = encode(current, fmt, q, icc, lossless)
+            data = current_data if search else encode(current, fmt, q, icc, lossless)
             if same and len(data) >= before and (not cap or before <= cap):
                 return None, "Already optimized (copied original)"
             if not cap or len(data) <= cap:
                 detail = "lossless PNG" if lossless else "optimized PNG"
                 return data, f"{current.width}x{current.height}  {detail if fmt == 'PNG' else f'Q{q}'}"
-            if fmt != "PNG" and q > floor:
-                q = max(floor, q - 4)
-                continue
             edge = max(current.size)
             if not settings.edge or (fmt == "PNG" and lossless) or edge == 1:
                 raise ValueError("Target cannot be met with these dimensions or lossless settings")
             next_edge = max(1, int(edge * min(0.92, 0.95 * math.sqrt(cap / len(data)))))
             current = fit(base, next_edge)
+            if search:
+                current_data = encode(current, fmt, q, icc, lossless)
 
 
 def save_atomic(source: Path, destination: Path, data: bytes | None, rename: bool):

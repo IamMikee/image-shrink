@@ -42,7 +42,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: ImageShrink-${{ matrix.platform }}
-          path: release/ImageShrink-v1.0-${{ matrix.platform }}.zip
+          path: release/ImageShrink-v1.1.0-${{ matrix.platform }}.zip
           compression-level: 0
           if-no-files-found: error
 
@@ -64,6 +64,6 @@ jobs:
         with:
           fail_on_unmatched_files: true
           files: |
-            release/ImageShrink-v1.0-Windows.zip
-            release/ImageShrink-v1.0-macOS.zip
+            release/ImageShrink-v1.1.0-Windows.zip
+            release/ImageShrink-v1.1.0-macOS.zip
 

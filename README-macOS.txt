@@ -1,18 +1,23 @@
-ImageShrink 1.0 for macOS ({architecture})
-==========================================
-Unzip the release in Finder and drag ImageShrink.app to Applications.
+First-Time Launch on Mac
+========================
+ImageShrink 1.1.0 for macOS ({architecture})
+
+1. Unzip the release in Finder. Keep ImageShrink.app and
+   Unblock_ImageShrink.command together in the extracted folder.
+2. Double-click Unblock_ImageShrink.command. When Terminal shows the
+   green confirmation, double-click ImageShrink.app normally. You can
+   then move ImageShrink.app to Applications.
+
+To open it using System Settings, try opening ImageShrink.app once.
+Then open System Settings > Privacy & Security, scroll to Security,
+choose Open Anyway for ImageShrink, and confirm.
+
+Use these steps for a copy from the official ImageShrink release that
+you trust. The app has no Developer ID signature or Apple notarization.
+https://support.apple.com/guide/mac-help/mh40616/mac
+
 This build runs locally and includes its Python runtime and image codecs.
 Use an arm64 build for Apple silicon or an x86_64 build for an Intel Mac.
-
-First launch
-------------
-This app has no Developer ID signature or Apple notarization. Only open
-a copy whose source you trust. On versions of macOS that offer the option,
-Control-click (right-click) ImageShrink.app, choose Open, then confirm Open.
-If macOS blocks it, try launching once, then go to System Settings >
-Privacy & Security. Find the entry for ImageShrink, choose Open Anyway
-if available, and confirm. Managed Macs may restrict this option.
-https://support.apple.com/guide/mac-help/mh40616/mac
 
 Compress images
 ---------------
@@ -33,6 +38,11 @@ keeps pixel dimensions. For pixel-exact PNGs, use Original Dimensions.
 Incompatible size and dimension limits produce a file error. Already
 optimized copies retain their original metadata, including any GPS data.
 
+In Advanced Options, enter a target such as 250 KB or 1.5 MB. Leave the
+field blank or enter 0 to switch off the limit. Save Preset... makes your
+settings available in the preset dropdown and in Terminal. Select a
+saved preset and choose Delete Preset to remove it.
+
 Finder Quick Action
 -------------------
 1. In Automator, choose File > New > Quick Action.
@@ -50,7 +60,8 @@ Terminal
 --------
 APP="/Applications/ImageShrink.app/Contents/MacOS/ImageShrink"
 "$APP" --cli "$HOME/Pictures/Exports" -r --preset ultra
-"$APP" --cli "photo.jpg" "graphic.png" --format avif --target-mb 1 --rename
+"$APP" --cli "photo.jpg" "graphic.png" --format avif --target-kb 300 --rename
+"$APP" --cli "photo.jpg" --preset "Shopify Product WebP" --target-mb 1.5
 "$APP" --help
 
 Exit codes are 0 for success, 1 for cancellation or fatal errors, and 2

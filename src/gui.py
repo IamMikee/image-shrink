@@ -7,7 +7,7 @@ import sys
 import threading
 import tkinter as tk
 from pathlib import Path
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from PIL import ImageTk
 from tkinterdnd2 import DND_FILES, TkinterDnD
@@ -15,13 +15,13 @@ from tkinterdnd2 import DND_FILES, TkinterDnD
 from batch import display, error_text, run, scan
 from brand import mark
 from compressor import EDGES, Settings, size_text
+from presets import BUILT_INS, delete_preset, load_presets, save_preset
 
 BG, CARD, FIELD = "#121417", "#1C1F26", "#272C36"
 INK, MUTED, BLUE, GREEN = "#F3F6FB", "#A3AEC1", "#3B82F6", "#10B981"
 ERROR, BORDER = "#FF948D", "#333945"
-PRESETS = ["Balanced (Recommended)", "Ultra Compact (≤ 1 MB)", "Original Dimensions", "Custom"]
 FORMATS = ["Keep Original", "Convert All to WebP", "Convert All to AVIF", "Convert All to JPG"]
-TARGETS = {"Off": 0, "1.0 MB": 1, "500 KB": 0.5}
+FORMAT_KEYS = ("keep", "webp", "avif", "jpg")
 WINDOWS = sys.platform == "win32"
 
 
@@ -168,6 +168,8 @@ class App:
             self.action.pack(fill="x", pady=px(14))
             self.action.update_button(False)
         self.results_panel()
+        if not self.compact and self.preset_error:
+            self.write(self.preset_error, "error")
         self.center()
         root.deiconify()
         self.timer = root.after(40, self.poll)
@@ -225,13 +227,27 @@ class App:
         panel.pack(fill="x")
         row = block(panel)
         row.pack(fill="x")
-        self.preset = self.combo(row, PRESETS, 0, "Compression preset")
+        self.preset_error = ""
+        try:
+            self.saved_presets = load_presets()
+        except ValueError as exc:
+            self.saved_presets = {}
+            self.preset_error = str(exc)
+        self.preset = self.combo(row, (*BUILT_INS, *sorted(self.saved_presets, key=str.casefold)),
+                                 0, "Compression preset")
         self.fmt = self.combo(row, FORMATS, 1, "Output format")
         self.preset.bind("<<ComboboxSelected>>", self.preset_changed)
-        self.expand = tk.Button(panel, text="▸   Advanced Options", command=self.toggle, bg=CARD,
+        actions = block(panel)
+        actions.pack(fill="x", pady=(px(7), 0))
+        self.expand = tk.Button(actions, text="▸   Advanced Options", command=self.toggle, bg=CARD,
                                 fg="#8EBBFF", bd=0, activebackground=CARD, activeforeground=INK,
                                 font=ui_font(10, True), cursor="hand2", padx=0, pady=0)
-        self.expand.pack(anchor="w", pady=(px(9), 0))
+        self.expand.pack(side="left")
+        self.delete_button = Button(actions, "Delete Preset", self.remove_saved_preset, 116, height=28)
+        self.delete_button.pack(side="right")
+        self.delete_button.update_button(False)
+        self.save_button = Button(actions, "Save Preset...", self.save_current_preset, 116, height=28)
+        self.save_button.pack(side="right", padx=(0, px(6)))
         self.advanced = block(panel)
         row = block(self.advanced)
         row.pack(fill="x", pady=(px(8), px(5)))
@@ -252,9 +268,13 @@ class App:
         self.q_label = label(row, "82", 10, bold=True, width=3)
         self.q_label.pack(side="left", padx=px(5))
         label(row, "Target", 9, MUTED).pack(side="left", padx=px(6))
-        self.target = ttk.Combobox(row, values=list(TARGETS), state="readonly", width=8)
-        self.target.current(0)
-        self.target.pack(side="left")
+        self.target = tk.StringVar()
+        target_box = tk.Entry(row, textvariable=self.target, width=8, bg=FIELD, fg=INK,
+                              insertbackground=INK, font=ui_font(11), bd=0, justify="center")
+        target_box.pack(side="left", ipady=px(3))
+        self.target_unit = ttk.Combobox(row, values=("KB", "MB"), state="readonly", width=4)
+        self.target_unit.current(0)
+        self.target_unit.pack(side="left", padx=(px(4), 0))
         row = block(self.advanced)
         row.pack(fill="x", pady=(px(4), 0))
         self.lossless, self.recursive = tk.BooleanVar(), tk.BooleanVar()
@@ -267,7 +287,7 @@ class App:
         self.collision.current(0)
         self.collision.pack(side="right")
         label(row, "Existing files", 9, MUTED).pack(side="right", padx=px(8))
-        self.controls.extend([box, slider, self.loss, recurse, self.target, self.collision])
+        self.controls.extend([box, slider, self.loss, recurse, target_box, self.target_unit, self.collision])
 
     def results_panel(self):
         panel = block(self.body, CARD, 13)
@@ -319,26 +339,89 @@ class App:
 
     def preset_changed(self, _=None):
         index = self.preset.current()
-        if index != 3:
+        saved = self.saved_presets.get(self.preset.get())
+        if saved is not None:
+            previous_recursive = self.recursive.get()
+            self.edge.set(str(saved.edge))
+            self.q.set(saved.quality or 82)
+            self.manual_q = saved.quality is not None
+            self.fmt.current(FORMAT_KEYS.index(saved.format))
+            self.set_target(saved)
+            self.lossless.set(saved.lossless_png)
+            self.recursive.set(saved.recursive)
+        elif index != 3:
             self.edge.set(str(list(EDGES.values())[index]))
             self.q.set(82)
             self.manual_q = False
-            self.target.current(int(index == 1))
+            self.set_target(Settings(preset=list(EDGES)[index]))
             self.lossless.set(index == 2)
         elif not self.advanced.winfo_manager():
             self.toggle()
-        self.loss.configure(state="disabled" if index == 2 else "normal")
+        self.loss.configure(state="disabled" if index == 2 or (saved and saved.preset == "original")
+                            else "normal")
+        self.delete_button.update_button(saved is not None)
+        if saved is not None and previous_recursive != saved.recursive:
+            self.rescan()
+
+    def set_target(self, settings):
+        if settings.target_kb is not None:
+            self.target_unit.current(0)
+            self.target.set(str(settings.target_kb))
+        elif settings.target_mb is not None or settings.preset == "ultra":
+            self.target_unit.current(1)
+            self.target.set(str(settings.target_mb if settings.target_mb is not None else 1.0))
+        else:
+            self.target_unit.current(0)
+            self.target.set("")
+
+    def refresh_presets(self, presets, selection):
+        self.saved_presets = presets
+        self.preset.configure(values=(*BUILT_INS, *sorted(presets, key=str.casefold)))
+        self.preset.set(selection)
+        self.preset_changed()
+
+    def save_current_preset(self):
+        try:
+            settings = self.read_settings()
+            selected = self.preset.get()
+            name = simpledialog.askstring("Save Preset", "Preset name", parent=self.root,
+                                          initialvalue=selected if selected in self.saved_presets else "")
+            if name is None:
+                return
+            name = name.strip()
+            if name in self.saved_presets and not messagebox.askyesno(
+                    "Replace Preset", f'Replace "{name}"?', parent=self.root):
+                return
+            self.refresh_presets(save_preset(name, settings), name)
+        except (OSError, ValueError) as exc:
+            messagebox.showerror("Cannot save preset", str(exc), parent=self.root)
+
+    def remove_saved_preset(self):
+        name = self.preset.get()
+        if not messagebox.askyesno("Delete Preset", f'Delete "{name}"?', parent=self.root):
+            return
+        try:
+            self.refresh_presets(delete_preset(name), BUILT_INS[0])
+        except (OSError, ValueError) as exc:
+            messagebox.showerror("Cannot delete preset", str(exc), parent=self.root)
 
     def read_settings(self):
         if self.compact:
             return self.settings
         if not self.edge.get().strip().isdecimal():
             raise ValueError("Enter a positive max edge in pixels, or 0 to keep the original size.")
-        return Settings(preset=list(EDGES)[self.preset.current()],
-                        format=["keep", "webp", "avif", "jpg"][self.fmt.current()],
+        saved = self.saved_presets.get(self.preset.get())
+        base = saved.preset if saved is not None else list(EDGES)[self.preset.current()]
+        amount = self.target.get().strip()
+        try:
+            target = ({"target_kb": int(amount or "0")} if self.target_unit.get() == "KB"
+                      else {"target_mb": float(amount or "0")})
+        except ValueError as exc:
+            raise ValueError("Enter a whole number for KB or a decimal number for MB.") from exc
+        return Settings(preset=base, format=FORMAT_KEYS[self.fmt.current()],
                         max_size=int(self.edge.get()), quality=self.q.get() if self.manual_q else None,
-                        target_mb=TARGETS[self.target.get()], lossless_png=self.lossless.get(),
-                        recursive=self.recursive.get(), rename=bool(self.collision.current()))
+                        lossless_png=self.lossless.get(), recursive=self.recursive.get(),
+                        rename=bool(self.collision.current()), **target)
 
     def folder(self):
         path = filedialog.askdirectory(title="Select a source folder", mustexist=True)
@@ -357,8 +440,12 @@ class App:
         for widget in self.controls:
             normal = "readonly" if isinstance(widget, ttk.Combobox) else "normal"
             widget.configure(state=normal if idle else "disabled")
-        if idle and not self.compact and self.preset.current() == 2:
-            self.loss.configure(state="disabled")
+        if not self.compact:
+            saved = self.saved_presets.get(self.preset.get())
+            if idle and (self.preset.current() == 2 or (saved and saved.preset == "original")):
+                self.loss.configure(state="disabled")
+            self.save_button.update_button(idle)
+            self.delete_button.update_button(idle and saved is not None)
         for button in self.pickers:
             button.update_button(idle)
         if not idle:
